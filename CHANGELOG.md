@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 
+## [Unreleased]
+
+### Fixed
+- **Dependencies through nested ephemeral models were lost**: `remove_ephemeral_dependencies` replaced an ephemeral dependency with that model's direct parents only. When a parent was itself ephemeral (`model -> ephemeral -> ephemeral -> view`), the node kept a dependency on the inner ephemeral model, which is then deleted, so the Airflow task lost its edge to the real model behind it. The downstream task could start before that model was built; in E2E runs, which start from an empty dataset, it failed with `Table ... was not found`. Ephemeral parents are now resolved recursively (any depth, independent of manifest order, cycle-safe). Example: `int_item_consumption -> int_kolosus_used_stock -> int_kolosus_products -> stg_kolosus_product_types` now gets the edge `stg_kolosus_product_types >> int_item_consumption`.
+- **Tests**: nested (2 and 3 levels) ephemeral chains, manifest order independence, no dependency left on a removed node, tests on nested ephemeral models removed.
+
+
 ## [2026.1.0.9] - 2026-06-05
 
 ### Added

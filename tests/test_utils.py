@@ -287,6 +287,68 @@ class TestRemoveEphemeralDependencies:
         assert "model.pkg.child" in result
         assert "model.pkg.parent" in result["model.pkg.child"]["depends_on"]
 
+    @staticmethod
+    def _node(materialized, depends_on, resource_type="model"):
+        return {
+            "resource_type": resource_type,
+            "materialized": materialized,
+            "depends_on": list(depends_on),
+            "tags": [],
+        }
+
+    def _nested_chain(self):
+        """child -> eph_outer -> eph_inner -> stg_a, and eph_outer -> stg_b.
+
+        Mirrors int_item_consumption -> int_kolosus_used_stock (ephemeral)
+        -> int_kolosus_products (ephemeral) -> stg_kolosus_product_types.
+        The ephemeral models come first in the dict, as dbt can order them.
+        """
+        return {
+            "model.pkg.eph_outer": self._node("ephemeral", ["model.pkg.eph_inner", "model.pkg.stg_b"]),
+            "model.pkg.eph_inner": self._node("ephemeral", ["model.pkg.stg_a"]),
+            "model.pkg.stg_a": self._node("view", []),
+            "model.pkg.stg_b": self._node("view", []),
+            "model.pkg.child": self._node("incremental", ["model.pkg.eph_outer"]),
+        }
+
+    def test_nested_ephemeral_parents_are_lifted(self):
+        result = remove_ephemeral_dependencies(self._nested_chain())
+        assert sorted(result["model.pkg.child"]["depends_on"]) == ["model.pkg.stg_a", "model.pkg.stg_b"]
+        assert "model.pkg.eph_outer" not in result
+        assert "model.pkg.eph_inner" not in result
+
+    def test_nested_ephemeral_independent_of_node_order(self):
+        manifest = self._nested_chain()
+        reordered = dict(reversed(list(manifest.items())))
+        result = remove_ephemeral_dependencies(reordered)
+        assert sorted(result["model.pkg.child"]["depends_on"]) == ["model.pkg.stg_a", "model.pkg.stg_b"]
+
+    def test_three_levels_of_ephemeral(self):
+        manifest = {
+            "model.pkg.e1": self._node("ephemeral", ["model.pkg.e2"]),
+            "model.pkg.e2": self._node("ephemeral", ["model.pkg.e3"]),
+            "model.pkg.e3": self._node("ephemeral", ["model.pkg.base"]),
+            "model.pkg.base": self._node("table", []),
+            "model.pkg.child": self._node("table", ["model.pkg.e1"]),
+        }
+        result = remove_ephemeral_dependencies(manifest)
+        assert result["model.pkg.child"]["depends_on"] == ["model.pkg.base"]
+        assert set(result) == {"model.pkg.base", "model.pkg.child"}
+
+    def test_no_remaining_dependency_points_to_removed_node(self):
+        result = remove_ephemeral_dependencies(self._nested_chain())
+        for node in result.values():
+            for dep in node["depends_on"]:
+                assert dep in result
+
+    def test_tests_on_nested_ephemeral_are_removed(self):
+        manifest = self._nested_chain()
+        manifest["test.pkg.not_null_eph_inner_id"] = self._node(
+            None, ["model.pkg.eph_inner"], resource_type="test"
+        )
+        result = remove_ephemeral_dependencies(manifest)
+        assert "test.pkg.not_null_eph_inner_id" not in result
+
 
 class TestGetValidStartDate:
     def test_days_ago_format(self):

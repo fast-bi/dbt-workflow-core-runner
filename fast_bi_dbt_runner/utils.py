@@ -220,12 +220,28 @@ def remove_ephemeral_dependencies(manifest_data_transformed):
         if node.get("resource_type") == "model" and node.get("materialized", {}) == "ephemeral"
     }
 
-    # Build a lookup for ephemeral -> its dependencies (parents)
-    ephemeral_to_parents = {
-        node_id: node.get("depends_on", {})
-        for node_id, node in manifest_data_transformed.items()
-        if node_id in ephemeral_models
-    }
+    # Build a lookup for ephemeral -> its non-ephemeral ancestors. An ephemeral
+    # model can read another ephemeral model (several levels deep), so its
+    # parents are resolved recursively: otherwise a node would keep a
+    # dependency on an ephemeral node that is deleted below and lose the edge
+    # to the real model behind it.
+    ephemeral_to_parents = {}
+
+    def resolve_ephemeral(node_id, visiting=frozenset()):
+        if node_id in ephemeral_to_parents:
+            return ephemeral_to_parents[node_id]
+        resolved = []
+        for dep in manifest_data_transformed[node_id].get("depends_on") or []:
+            if dep in ephemeral_models:
+                if dep not in visiting:  # guard against cycles
+                    resolved.extend(resolve_ephemeral(dep, visiting | {node_id}))
+            elif dep not in resolved:
+                resolved.append(dep)
+        ephemeral_to_parents[node_id] = list(dict.fromkeys(resolved))
+        return ephemeral_to_parents[node_id]
+
+    for ephemeral_id in ephemeral_models:
+        resolve_ephemeral(ephemeral_id)
 
     # Remove ephemeral models tests
     tests_to_remove = {
